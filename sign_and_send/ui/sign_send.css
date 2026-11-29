@@ -1,0 +1,45 @@
+/* Sign and Send tab. AGPL-3.0, part of the sign_and_send folder. Uses the site's own color variables. */
+.sign { display: flex; flex-direction: column; gap: 16px; max-width: 1100px; }
+.sg-keep { border: 1px solid var(--accent); background: rgba(245, 197, 24, 0.08); border-radius: 12px; padding: 12px 16px; line-height: 1.5; }
+.sg-keep b { color: var(--accent-2); }
+.sg-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+.sg-tab { background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 10px 14px; cursor: pointer; }
+.sg-tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.sg-tab:focus-visible, .sg-link:focus-visible, .sg-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sg-body { display: flex; flex-direction: column; gap: 14px; }
+.sg-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.sg-chips .ex-chip { cursor: pointer; font: inherit; }
+.sg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.sg-card, .sg-doc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius, 14px); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.sg-card h3, .sg-doc h3 { margin: 0; font-size: 1.02rem; }
+.sg-card p { margin: 0; color: var(--muted); font-size: 0.92rem; line-height: 1.5; }
+.sg-up { border-style: dashed; border-color: var(--line-2); }
+.sg-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
+.sg-legal { max-width: 70ch; }
+.sg-doc { gap: 8px; }
+.sg-doc.signed { border-left: 4px solid #3ecf8e; }
+.sg-doc.pending { border-left: 4px solid var(--accent); }
+.sg-doc.declined { border-left: 4px solid #ff6b6b; }
+.sg-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sg-chip { font-size: 0.78rem; font-weight: 700; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line-2); }
+.sg-chip.signed { color: #3ecf8e; border-color: #3ecf8e; }
+.sg-chip.pending { color: var(--accent-2); border-color: var(--accent); }
+.sg-chip.declined { color: #ff8b8b; border-color: #ff6b6b; }
+.sg-who { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 0.92rem; }
+.sg-who b { color: var(--text); }
+.sg-who li.signed b::after { content: " ✓"; color: #3ecf8e; }
+.sg-link { background: none; border: 0; color: var(--accent-2); text-decoration: underline; font: inherit; cursor: pointer; margin-left: 8px; }
+.sg-days { margin: 0; font-size: 0.85rem; color: var(--faint); }
+.sg-days.warn { color: #ffb454; font-weight: 600; }
+.sg-back { position: fixed; inset: 0; background: rgba(2, 6, 18, 0.72); display: flex; align-items: center; justify-content: center; z-index: 80; padding: 16px; overflow: auto; }
+.sg-modal { background: var(--panel); border: 1px solid var(--line-2); border-radius: 16px; padding: 18px; width: min(560px, 100%); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.sg-modal.sg-wide { width: min(900px, 100%); }
+.sg-mh { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sg-x { background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 10px; padding: 6px 12px; cursor: pointer; font: inherit; }
+.sg-fld { display: flex; flex-direction: column; gap: 4px; font-size: 0.88rem; color: var(--muted); flex: 1; }
+.sg-fld input, .sg-fld select, .sg-fld textarea { background: var(--well); border: 1px solid var(--line-2); border-radius: 10px; color: var(--text); padding: 9px 10px; font: inherit; }
+.sg-two { display: flex; gap: 10px; flex-wrap: wrap; }
+.sg-h { margin: 6px 0 0; }
+.sg-self { margin: 0; color: var(--muted); }
+.sg-check { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+@media (max-width: 640px) { .sg-two { flex-direction: column; } }
