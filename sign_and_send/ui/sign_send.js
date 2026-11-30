@@ -231,6 +231,21 @@
       const g = el("div", "sg-two"), n = el("input"), m = el("input"); n.placeholder = "Full name"; m.placeholder = "Email"; m.type = "email"; n.maxLength = 80;
       g.append(fld(role + " name", n), fld(role + " email", m)); box.append(g); rows.push({ role, n, m });
     });
+    // fill in before sending: the client's name, company, project, fee... (text, number and date boxes, any signer's)
+    const pre = []; const preBox = el("div", "sg-pre");
+    box.append(preBox);
+    api("/api/sign/fields?source=" + encodeURIComponent(doc.source)).then((r) => {
+      if (!r.fields.length) return;
+      preBox.append(el("h4", "sg-h", "Fill in before sending (optional)"), el("p", "note", "Type anything that is already known, like the client's name, company, project or fee. It's filled in and locked on the document before they open it. Leave a box empty and its signer fills it in."));
+      const by = {}; r.fields.forEach((f) => { (by[f.role] = by[f.role] || []).push(f); });
+      Object.keys(by).forEach((role) => {
+        preBox.append(el("p", "sg-pre-role", role === "Videographer" ? "Your boxes" : role + "'s boxes"));
+        const g = el("div", "sg-two sg-pre-grid");
+        by[role].forEach((f) => { const i = document.createElement("input"); i.maxLength = 200; i.placeholder = f.name; i.setAttribute("aria-label", f.name); if (f.type === "date") i.type = "date"; else if (f.type === "number") i.inputMode = "decimal";
+          pre.push({ f, i }); g.append(fld(f.name, i)); });
+        preBox.append(g);
+      });
+    }).catch(() => { /* the step is optional: the form still works without it */ });
     const note = el("textarea"); note.rows = 3; note.maxLength = 500; note.placeholder = "Optional note in the email"; box.append(fld("Message", note));
     const proj = el("select"); proj.append(new Option("Don't link to the planner", ""), new Option("Create a new planner project for this", "new"));
     projects.forEach((p) => proj.append(new Option(`${p.title}${p.client ? " · " + p.client : ""}`, p.id)));
@@ -241,7 +256,9 @@
       e.preventDefault(); go.disabled = true; status.className = "ex-status"; status.textContent = "Sending…";
       const signers = rows.map((r) => r.n ? { role: r.role, name: r.n.value, email: r.m.value } : { role: r.role });
       try {
-        await post("/api/sign/send", { source: doc.source, title: title.value, message: note.value, signers, task: proj.value || null });
+        const prefill = {};
+        pre.forEach(({ f, i }) => { const v = i.value.trim(); if (v) prefill[String(f.i)] = f.type === "date" ? new Date(v + "T00:00:00").toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : v; });
+        await post("/api/sign/send", { source: doc.source, title: title.value, message: note.value, signers, task: proj.value || null, prefill });
         back.remove(); tab = "sent"; reload();
       } catch (err) { status.textContent = err.message; status.classList.add("bad"); go.disabled = false; }
     };

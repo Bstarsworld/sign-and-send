@@ -49,3 +49,4 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 syst
   .sp-agree { font-size: 12px; line-height: 1.35; }
   #sp-root { padding-bottom: 230px; }
 }
+.sp-fixed { position: absolute; display: flex; align-items: center; padding: 0 4px; color: var(--ink); font-size: var(--h); line-height: 1; overflow: hidden; white-space: nowrap; }

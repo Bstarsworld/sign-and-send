@@ -121,6 +121,31 @@ ok("a certificate page lists both signers, addresses and fingerprints", "Certifi
 ok("everyone can download their copy by their link", service.public_signed(tok["Subject"])[1].read_bytes() == final and service.public_view(tok["Subject"])["state"] == "complete")
 ok("signing a finished document is refused", raises(lambda: service.submit(tok["Videographer"], "Bstar", fill(v2, "Videographer"), True, "2.2.2.2", "UA"), service.SignError))
 
+# ---- fill in before sending
+mr = library.by_id("model-release")
+mf = pdfgen.render(mr)[1]
+idx = {f["name"]: i for i, f in enumerate(mf)}
+ok("the sender is offered text, number and date boxes only", {f["type"] for f in service.source_fields(me, "lib:model-release")} <= {"text", "number", "date"}
+   and len(service.source_fields(me, "lib:model-release")) == sum(1 for f in mf if f["type"] in ("text", "number", "date")))
+ok("a signature box can't be pre-filled", raises(lambda: service.send(me, {"source": "lib:model-release", "prefill": {str(next(i for i, f in enumerate(mf) if f["type"] == "signature")): "x"},
+   "signers": [{"role": "Videographer"}, {"role": "Subject", "name": "Pat", "email": "pat@client.com"}]}), service.SendError))
+ok("a box that isn't on the document is refused", raises(lambda: service.send(me, {"source": "lib:model-release", "prefill": {"999": "x"},
+   "signers": [{"role": "Videographer"}, {"role": "Subject", "name": "Pat", "email": "pat@client.com"}]}), service.SendError))
+pf = service.send(me, {"source": "lib:model-release", "prefill": {str(idx["Subject full name"]): "Pat Prefilled", str(idx["Project name"]): "Summer Reel", str(idx["Videographer / company name"]): "Bstar Media LLC"},
+                       "signers": [{"role": "Videographer"}, {"role": "Subject", "name": "Pat", "email": "pat@client.com"}]})
+pt = {s["role"]: s["url"].rsplit("/", 1)[1] for s in pf["signers"]}
+pv = service.public_view(pt["Subject"])
+lk = {f["name"]: f for f in pv["fields"]}
+ok("the signer sees the sender's entries already filled in and locked", lk["Subject full name"].get("locked") and lk["Subject full name"]["value"] == "Pat Prefilled" and not lk["Shoot date"].get("locked"))
+ok("the signer isn't asked to fill locked boxes", service.submit(pt["Subject"], "Pat", {str(f["i"]): ("HACKED" if f.get("locked") else pen() if f["type"] == "signature" else "Nov 30, 2026" if f["type"] == "date" else "None") for f in pv["fields"] if f["role"] == "Subject"}, True, "5.5.5.5", "UA")["complete"] is False)
+pv2 = service.public_view(pt["Videographer"])
+ok("the sender's own locked boxes need nothing at signing", all(f.get("locked") for f in pv2["fields"] if f["role"] == "Videographer" and f["type"] == "text"))
+service.submit(pt["Videographer"], "Bstar", {str(f["i"]): pen() for f in pv2["fields"] if f["role"] == "Videographer" and f["type"] == "signature"}, True, "6.6.6.6", "UA")
+with store.db() as con:
+    pp = con.execute("SELECT signed_path FROM docs WHERE id=?", (pf["id"],)).fetchone()[0]
+txt = "".join(p.extract_text() or "" for p in PdfReader(pp).pages)
+ok("the prefilled text is burned in, and the signer couldn't overwrite it", "Pat Prefilled" in txt and "Summer Reel" in txt and "Bstar Media LLC" in txt and "HACKED" not in txt)
+
 # ---- decline
 doc2 = service.send(me, {"source": "lib:nda", "signers": [{"role": "Videographer"}, {"role": "Client", "name": "Cy", "email": "cy@client.com"}]})
 t2 = doc2["signers"][1]["url"].rsplit("/", 1)[1]
@@ -133,7 +158,7 @@ ok("another account can't delete it", service.delete_doc(other["pid"], row["id"]
 # ---- 30 days, then gone (files and links too)
 with store.db() as con:
     con.execute("UPDATE docs SET expires=?", (int(time.time()) - 5,))
-ok("sweep deletes both after 30 days", service.sweep() == 2)
+ok("sweep deletes them all after 30 days", service.sweep() >= 2)
 ok("files and links are gone", not os.path.exists(row["signed_path"]) and raises(lambda: service.public_view(tok["Subject"]), service.SignError))
 
 # ---- the person's own upload: a PDF with the boxes placed on it

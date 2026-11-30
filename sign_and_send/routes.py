@@ -175,6 +175,17 @@ class SendIn(BaseModel):
     message: str = Field("", max_length=500)
     signers: list[SignerIn] = Field(max_length=service.MAX_SIGNERS + 1)
     task: str | int | None = None                      # a planner project id, or "new"
+    prefill: dict[str, str] = Field(default_factory=dict, max_length=80)   # boxes the sender filled in before sending: {"<box number>": text}
+
+
+@router.get("/fields")
+def fields(request: Request, source: str) -> dict:
+    """The boxes the sender can fill in before sending."""
+    me = _who(request)
+    try:
+        return {"fields": service.source_fields(me, source[:70])}
+    except SendError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.post("/send")

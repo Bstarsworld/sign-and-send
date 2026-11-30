@@ -103,6 +103,50 @@ def _build(me: dict, source: str, title: str, signers_raw: list[dict]):
     raise SendError("Pick a document to send.")
 
 
+PREFILL_TYPES = ("text", "number", "date")
+
+
+def fillable(fields: list[dict]) -> list[dict]:
+    """The boxes a sender may fill in before sending: text, number and date (never signatures or ticks)."""
+    return [{"i": i, "name": f["name"], "type": f["type"], "role": f["role"], "required": bool(f.get("required"))}
+            for i, f in enumerate(fields) if f["type"] in PREFILL_TYPES][:80]
+
+
+def _prefill(fields: list[dict], raw) -> dict:
+    """The sender's entries -> {"<box number>": text}, plus "_pre": the numbers that are now locked."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                i = int(k)
+            except (TypeError, ValueError):
+                raise SendError("One of the filled-in boxes isn't on this document.")
+            if not 0 <= i < len(fields) or fields[i]["type"] not in PREFILL_TYPES:
+                raise SendError("One of the filled-in boxes isn't on this document.")
+            v = _clean(v, 200)
+            if v:
+                out[str(i)] = v
+    if out:
+        out["_pre"] = sorted(int(k) for k in out)
+    return out
+
+
+def source_fields(me: dict, source: str) -> list[dict]:
+    """The boxes of a template or of one of this person's own uploads (for the 'fill in before sending' step)."""
+    if source.startswith("lib:"):
+        doc = library.by_id(source[4:])
+        if not doc:
+            raise SendError("That document isn't in the library.")
+        return fillable(pdfgen.render(doc)[1])
+    if source.startswith("mine:"):
+        with store.db() as con:
+            r = con.execute("SELECT fields FROM mine WHERE id=? AND pid=?", (source[5:], me["pid"])).fetchone()
+        if not r:
+            raise SendError("That upload is gone.")
+        return fillable(json.loads(r["fields"] or "[]"))
+    raise SendError("Pick a document to send.")
+
+
 def email_text(sender: str, title: str, url: str, message: str) -> tuple[str, str]:
     body = [f"{sender} sent you a document to sign: {title}", ""]
     if message:
@@ -115,6 +159,7 @@ def email_text(sender: str, title: str, url: str, message: str) -> tuple[str, st
 def send(me: dict, payload: dict) -> dict:
     title, pdf, fields, signers = _build(me, str(payload.get("source") or ""), payload.get("title") or "", payload.get("signers") or [])
     message = _clean(payload.get("message"), 500)
+    vals = _prefill(fields, payload.get("prefill"))
     doc_id = secrets.token_urlsafe(9)
     now = int(time.time())
     for s in signers:
@@ -127,7 +172,7 @@ def send(me: dict, payload: dict) -> dict:
     with store.db() as con:
         con.execute("INSERT INTO docs(id,pid,title,source,status,created,expires,task_id,signers,fields,vals,src_sha) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (doc_id, me["pid"], title, str(payload.get("source"))[:60], "pending", now, now + store.RETENTION_DAYS * DAY,
-                     task, json.dumps(signers), json.dumps(fields), "{}", hashlib.sha256(pdf).hexdigest()))
+                     task, json.dumps(signers), json.dumps(fields), json.dumps(vals), hashlib.sha256(pdf).hexdigest()))
         con.executemany("INSERT INTO links(token,doc_id,role) VALUES(?,?,?)", [(s["token"], doc_id, s["role"]) for s in signers])
         row = con.execute("SELECT * FROM docs WHERE id=?", (doc_id,)).fetchone()
     for s in signers:
@@ -163,13 +208,16 @@ def public_view(token: str) -> dict:
     sizes = signing.page_sizes(_file(row).read_bytes())
     if row["status"] == "signed":
         sizes = sizes[:-1]                      # the last page is the certificate
+    vals = json.loads(row["vals"] or "{}")
+    locked = set(vals.get("_pre") or [])
     state = "complete" if row["status"] == "signed" else "declined" if row["status"] == "declined" else "waiting" if me.get("status") == "signed" else "open"
     return {"title": row["title"], "role": link["role"], "name": me["name"], "state": state,
             "sender": host.sender_name(row["pid"]) or "the sender", "pages": [{"w": w, "h": h} for w, h in sizes],
             "waiting_on": [s["role"] for s in signers if s["role"] != link["role"] and s.get("status") != "signed"],
             "days_left": max(0, -(-(int(row["expires"] or 0) - int(time.time())) // DAY)),
             "fields": [{"i": i, "type": f["type"], "name": f["name"], "role": f["role"], "required": bool(f.get("required")),
-                        "page": f["areas"][0]["page"], "x": f["areas"][0]["x"], "y": f["areas"][0]["y"], "w": f["areas"][0]["w"], "h": f["areas"][0]["h"]}
+                        "page": f["areas"][0]["page"], "x": f["areas"][0]["x"], "y": f["areas"][0]["y"], "w": f["areas"][0]["w"], "h": f["areas"][0]["h"],
+                        **({"locked": True, "value": vals.get(str(i), "")} if i in locked else {})}
                        for i, f in enumerate(fields)]}
 
 
@@ -221,8 +269,9 @@ def submit(token: str, name: str, values: dict, consent: bool, ip: str, ua: str)
         if me.get("status") == "signed":
             raise SignError("You have already signed this.")
         vals, got = json.loads(row["vals"] or "{}"), {}
+        locked = set(vals.get("_pre") or [])
         for i, f in enumerate(fields):
-            if f["role"] == link["role"]:
+            if f["role"] == link["role"] and i not in locked:
                 got[str(i)] = _value(f, (values or {}).get(str(i)))
         vals.update({k: v for k, v in got.items() if v})
         me.update(status="signed", signed_name=name, signed_at=now, ip=(ip or "")[:45], ua=_clean(ua, 160))

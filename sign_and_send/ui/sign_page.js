@@ -68,7 +68,6 @@
     root.append(head);
     const doc = el("div", "sp-doc"); root.append(doc);
     let sig = "", inputs = [];
-    const mine = d.fields.filter((f) => f.role === d.role);
     const today = () => new Date().toISOString().slice(0, 10);
     const fmt = (iso) => { try { return new Date(iso + "T00:00:00").toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }); } catch (e) { return iso; } };
 
@@ -77,8 +76,9 @@
       const img = document.createElement("img"); img.alt = `Page ${pi + 1} of ${d.pages.length}`; img.loading = pi < 2 ? "eager" : "lazy"; img.src = `/api/signing/${encodeURIComponent(token)}/page/${pi}.png`;
       wrap.append(img);
       d.fields.filter((f) => f.page === pi + 1).forEach((f) => {
-        const own = f.role === d.role, b = own ? null : el("div", "sp-other");
+        const own = f.role === d.role && !f.locked, b = own ? null : el("div", f.locked ? "sp-fixed" : "sp-other");
         const place = (n) => { n.style.left = f.x * 100 + "%"; n.style.top = f.y * 100 + "%"; n.style.width = f.w * 100 + "%"; n.style.height = f.h * 100 + "%"; };
+        if (f.locked) { place(b); b.textContent = f.value || ""; b.title = "Filled in by " + d.sender; wrap.append(b); return; }
         if (!own) { place(b); b.title = `For ${f.role}`; if (f.type === "signature") b.append(el("span", "", f.role)); wrap.append(b); return; }
         let node, get, filled;
         if (f.type === "signature") {
