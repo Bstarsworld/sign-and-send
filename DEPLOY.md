@@ -44,7 +44,7 @@ DocuSeal is told not to send email. Sign and Send emails the signing links throu
 
 The signing pages (`/s/...`) must be public. Everything else (admin, API) is better kept private. If you use a Cloudflare
 tunnel, allow only `/s/*`, `/d/*`, `/submitters/*`, `/file/*`, `/assets/*` and `/api/*` from the app's address, or protect the
-admin pages with Cloudflare Access. Turn off new sign-ups in DocuSeal once your own account exists.
+admin pages with Cloudflare Access. DocuSeal only offers its sign-up page (`/setup`) until the first account exists; after that new people can join only if you invite them under Users, so don't invite anyone.
 
 ## 5. Check it end to end
 
