@@ -1,5 +1,5 @@
 """
-content101.py: plugs the Sign and Send tab (the sign_and_send package, powered by DocuSeal) into Content 101.
+content101.py: plugs the Sign and Send tab (the sign_and_send package) into Content 101.
 
 What this file connects, and nothing more:
   - who is signed in, and whether their plan is active (signing is part of the paid subscription)
@@ -21,10 +21,11 @@ import billing
 import campus_plus
 import community as cm
 import tracker
-from . import routes, service
+from . import public, routes, service
 from .service import SendError
 
 router = routes.router
+public_router = public.router          # the signer's page and links: no account needed (see auth_gate.OPEN_PREFIX)
 loop = service.loop
 AWAITING = "Awaiting signature"
 _sub: dict[str, tuple[float, bool]] = {}
@@ -60,6 +61,12 @@ def subscribed(request: Request) -> bool:
         ok = False
     _sub[u["id"]] = (time.time() + 45, ok)
     return ok
+
+
+def sender_name(pid: str) -> str:
+    with cm.db() as con:
+        row = con.execute("SELECT name FROM users WHERE pid=?", (pid,)).fetchone()
+    return (tracker._first_name(row["name"]) if row else "") or "A Content 101 member"
 
 
 def limit(pid: str, key: str, n: int, seconds: int) -> None:
@@ -138,15 +145,21 @@ def note(pid: str, task, text: str) -> None:
         tracker.set_stage(con, t, tracker.cur_stage(t), text)
 
 
+def wipe_account(sid: str) -> int:
+    """Delete-my-account: everything this person has in Sign and Send."""
+    with cm.db() as con:
+        row = con.execute("SELECT pid FROM users WHERE sid_hash=?", (cm._hash(sid),)).fetchone() if sid else None
+    return service.wipe_account(row["pid"]) if row else 0
+
+
 def install() -> None:
     h = service.host
     h.site_url = campus_plus.SITE_URL
     h.user, h.subscribed, h.limit, h.projects = user, subscribed, limit, projects
     h.send_email, h.notify = send_email, notify
     h.awaiting, h.signed, h.note = awaiting, signed, note
-    if os.environ.get("C101_DOCUSEAL_URL"):
-        service.ds.base = os.environ["C101_DOCUSEAL_URL"].strip().rstrip("/")
-    service.ds.key = os.environ.get("C101_DOCUSEAL_KEY", "")
+    h.sender_name = sender_name
+    h.client_ip = auth_gate.client_ip
 
 
 install()

@@ -1,0 +1,51 @@
+/* Sign and Send: the signer's page. Part of the open-source sign_and_send folder, AGPL-3.0. */
+:root { --ink: #0b1a5c; --bg: #eef1f7; --card: #fff; --line: #cfd6e6; --accent: #2a4ad8; --warn: #e9a100; --bad: #b3261e; --text: #1b2238; --sub: #5b6482; }
+@media (prefers-color-scheme: dark) { :root { --bg: #0e1426; --card: #172038; --line: #2c3858; --text: #e8ecf8; --sub: #98a2c4; --accent: #7b93ff; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#sp-root { max-width: 900px; margin: 0 auto; padding: 16px 16px 260px; }
+.sp-note, .sp-fine { color: var(--sub); font-size: 13px; }
+.sp-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 28px 24px; margin: 8vh auto 0; max-width: 560px; text-align: center; }
+.sp-card h1 { font-size: 22px; margin: 0 0 10px; }
+.sp-head h1 { font-size: 22px; margin: 8px 0 4px; }
+.sp-head p { margin: 0 0 14px; color: var(--sub); }
+.sp-doc { display: flex; flex-direction: column; gap: 14px; }
+.sp-page { position: relative; width: 100%; background: #fff; box-shadow: 0 2px 14px rgba(0, 0, 0, .18); border-radius: 4px; --h: 12px; }
+.sp-page > img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; border-radius: 4px; }
+.sp-page .mine, .sp-other { position: absolute; margin: 0; }
+.sp-in { background: rgba(42, 74, 216, .09); border: 1px solid rgba(42, 74, 216, .55); border-radius: 3px; padding: 0 4px; font: inherit; font-size: var(--h); color: var(--ink); width: 100%; min-width: 0; }
+.sp-in:focus { outline: 2px solid var(--accent); background: #fff; }
+.sp-sig, .sp-check { background: rgba(233, 161, 0, .16); border: 2px dashed var(--warn); border-radius: 4px; color: #7a5600; font-size: var(--h); cursor: pointer; padding: 0; display: flex; align-items: center; justify-content: center; line-height: 1; }
+.sp-sig img { max-width: 100%; max-height: 100%; }
+.sp-sig.done { background: transparent; border: 1px solid rgba(42, 74, 216, .55); }
+.sp-check { color: var(--ink); font-weight: 700; }
+.sp-page .need { box-shadow: 0 0 0 2px var(--warn); }
+.sp-other { border: 1px dashed rgba(100, 110, 140, .55); border-radius: 3px; display: flex; align-items: center; justify-content: center; color: #6b7390; font-size: calc(var(--h) * .8); overflow: hidden; }
+.sp-bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); display: grid; gap: 8px; max-width: 900px; margin: 0 auto; box-shadow: 0 -4px 18px rgba(0, 0, 0, .12); }
+.sp-name { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--bg); color: var(--text); }
+.sp-agree { font-size: 13px; color: var(--sub); display: flex; gap: 6px; align-items: flex-start; }
+.sp-agree input { margin-top: 4px; }
+.sp-primary, .sp-ghost { font: inherit; font-weight: 600; border-radius: 10px; padding: 11px 16px; cursor: pointer; border: 1px solid var(--accent); text-decoration: none; display: inline-block; text-align: center; }
+.sp-primary { background: var(--accent); color: #fff; }
+.sp-primary:disabled { opacity: .45; cursor: not-allowed; }
+.sp-ghost { background: transparent; color: var(--accent); }
+.sp-ghost:disabled { opacity: .6; border-color: var(--line); color: var(--sub); cursor: default; }
+.sp-link { background: none; border: 0; color: var(--sub); text-decoration: underline; font-size: 13px; cursor: pointer; justify-self: center; }
+.sp-err { color: var(--bad); font-size: 14px; margin: 0; min-height: 0; }
+.sp-back { position: fixed; inset: 0; background: rgba(5, 10, 30, .6); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 12px; }
+.sp-modal { background: var(--card); border-radius: 14px; padding: 18px; width: min(640px, 100%); max-height: 96vh; overflow: auto; }
+.sp-modal h2 { margin: 0 0 10px; font-size: 18px; }
+.sp-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+.sp-tabs button { flex: 1; padding: 8px; border: 1px solid var(--line); background: transparent; color: var(--text); border-radius: 8px; font: inherit; cursor: pointer; }
+.sp-tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.sp-canvas { width: 100%; aspect-ratio: 3 / 1; background: #fff; border: 1px solid var(--line); border-radius: 8px; touch-action: none; display: block; cursor: crosshair; }
+.sp-typed { width: 100%; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--bg); color: var(--text); }
+.sp-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; flex-wrap: wrap; }
+@media (max-width: 560px) { .sp-card { margin-top: 3vh; padding: 22px 16px; } }
+@media (max-width: 560px) {
+  .sp-bar { gap: 6px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .sp-bar .sp-primary, .sp-bar .sp-ghost { padding: 9px 12px; font-size: 15px; }
+  .sp-name { padding: 8px 10px; font-size: 15px; }
+  .sp-agree { font-size: 12px; line-height: 1.35; }
+  #sp-root { padding-bottom: 230px; }
+}

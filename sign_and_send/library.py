@@ -200,6 +200,13 @@ DOCS = [
    ("sigrow", [("Client", "Client signature"), ("Client", "Client date")])]),
 ]
 
+try:                                    # more documents for creators and brand deals
+    from .library_creators import DOCS as _CREATOR_DOCS
+except ImportError:                     # run as a plain module
+    from library_creators import DOCS as _CREATOR_DOCS
+DOCS += _CREATOR_DOCS
+CATEGORIES.insert(1, ("creators", "Creators and brand deals"))
+
 
 # --------------------------------------------------------------------------- #
 # Inline fields

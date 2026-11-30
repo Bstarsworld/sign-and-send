@@ -1,8 +1,7 @@
 """
-pdfgen.py: turn a library document (or a signature page for an uploaded PDF) into a PDF plus the list of signing fields
-and where they sit on the page, in the shape DocuSeal's "create template from PDF" call expects.
+pdfgen.py: turn a library document into a PDF plus the list of signing fields and where they sit on the page.
 
-Field positions are fractions of the page (0 to 1), measured from the top left, which is what DocuSeal's areas use.
+Field positions are fractions of the page (0 to 1), measured from the top left; "page" counts from 1.
 """
 from __future__ import annotations
 
@@ -144,17 +143,4 @@ def render(doc: dict) -> tuple[bytes, list[dict]]:
             lay.sigrow([(b[1], b[2])])
         elif k == "sigrow":
             lay.sigrow(list(b[1]))
-    return lay.finish(), lay.fields
-
-
-def signature_page(title: str, signers: list[str]) -> tuple[bytes, list[dict]]:
-    """For a PDF the person uploaded: one extra page that collects every signer's printed name, signature and date."""
-    lay = _Layout("Signature page", library.DISCLAIMER)
-    lay.paragraph([("w", w) for w in "Signature page".split()], BOLD, 19, 8)
-    lay.paragraph([("w", w) for w in ('This page belongs to the document "%s". By signing below, each person confirms they have read '
-                                      'the document and agree to it.' % title[:120]).split()])
-    for role in signers:
-        lay.heading(role, 11.5, 12)
-        lay.paragraph([("w", "Printed"), ("w", "name:"), ("f", "text", role + " printed name", role)])
-        lay.sigrow([(role, role + " signature"), (role, role + " date")])
     return lay.finish(), lay.fields

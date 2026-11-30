@@ -1,5 +1,5 @@
 /* Sign and Send (the tab). Part of the open-source sign_and_send folder, AGPL-3.0. See LICENSE.
-   Talks only to /api/sign/*. Everything a person types is put on the page as text, never as HTML. */
+   Talks only to /api/sign/*. The signer's own page is sign_page.js. Everything a person types is put on the page as text, never as HTML. */
 (function () {
   "use strict";
   const root = document.getElementById("sign-root"), nav = document.getElementById("nav-sign");
@@ -52,7 +52,7 @@
     const body = el("div", "sg-body"); root.append(body);
     try {
       if (tab === "send") { lib = await api("/api/sign/library"); sendTab(body); }
-      else { docs = await api("/api/sign/docs?refresh=1"); sentTab(body); }
+      else { docs = await api("/api/sign/docs"); sentTab(body); }
     } catch (e) { body.append(el("p", "ac-err", e.message)); }
   }
 
@@ -91,17 +91,23 @@
     row.append(p, u); c.append(row); return c;
   }
 
+  const reload = () => show({ ready: true, subscribed: true, retention_days: lib ? lib.retention_days : 30 });
+  const reloadLib = async () => { try { lib = await api("/api/sign/library"); } catch (e) { /* the list refreshes next time */ } reload(); };
+
   function mineCard(m) {
-    const c = el("article", "sg-card"); c.append(el("h3", "", m.title), el("p", "", "Your own document. A signature page is added at the end for everyone to sign."));
+    const c = el("article", "sg-card"); c.append(el("h3", "", m.title));
+    c.append(el("p", "", m.placed ? "Your own document, ready to send. You can still move the signing boxes." : "Your own document. Pick where each person signs and fills in, then send it."));
     const row = el("div", "sg-row");
     const d = el("button", "btn-ghost small", "Delete"); d.type = "button";
-    d.onclick = async () => { if (!confirm("Delete this saved document?")) return; await api("/api/sign/mine/" + encodeURIComponent(m.id), { method: "DELETE" }); show({ ready: true, subscribed: true, retention_days: lib.retention_days }); };
-    const u = el("button", "btn-primary small", "Use this"); u.type = "button"; u.onclick = () => sendForm({ source: "mine:" + m.id, title: m.title, roles: null });
-    row.append(d, u); c.append(row); return c;
+    d.onclick = async () => { if (!confirm("Delete this saved document?")) return; await api("/api/sign/mine/" + encodeURIComponent(m.id), { method: "DELETE" }); reload(); };
+    const e = el("button", m.placed ? "btn-ghost small" : "btn-primary small", m.placed ? "Edit boxes" : "Place the boxes"); e.type = "button"; e.onclick = () => placer(m);
+    row.append(d, e);
+    if (m.placed) { const u = el("button", "btn-primary small", "Use this"); u.type = "button"; u.onclick = () => sendForm({ source: "mine:" + m.id, title: m.title, roles: JSON.parse(m.roles || "[]") }); row.append(u); }
+    c.append(row); return c;
   }
 
   function uploadCard() {
-    const c = el("article", "sg-card sg-up"); c.append(el("h3", "", "Use your own document"), el("p", "", "Upload a PDF (up to 8 MB). We add a signature page at the end. Your upload is saved here until you delete it."));
+    const c = el("article", "sg-card sg-up"); c.append(el("h3", "", "Use your own document"), el("p", "", "Upload a PDF (up to 8 MB), then click where each person signs and fills in. It's saved here until you delete it."));
     const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/pdf,.pdf"; inp.hidden = true;
     const b = el("button", "btn-primary small", "Upload a PDF"); b.type = "button"; b.onclick = () => inp.click();
     const s = el("p", "ex-status"); s.setAttribute("role", "status");
@@ -110,12 +116,103 @@
       if (f.size > 8_000_000) { s.textContent = "That PDF is over 8 MB."; s.className = "ex-status bad"; return; }
       const r = new FileReader(); b.disabled = true; s.className = "ex-status"; s.textContent = "Uploading…";
       r.onload = async () => {
-        try { await post("/api/sign/mine", { title: f.name.replace(/\.pdf$/i, "").slice(0, 100), data: String(r.result).split(",")[1] }); show({ ready: true, subscribed: true, retention_days: lib.retention_days }); }
+        try { const t = f.name.replace(/\.pdf$/i, "").slice(0, 100); const up = await post("/api/sign/mine", { title: t, data: String(r.result).split(",")[1] }); placer({ id: up.id, title: t }); }
         catch (e) { s.textContent = e.message; s.className = "ex-status bad"; b.disabled = false; }
       };
       r.readAsDataURL(f);
     };
     c.append(inp, b, s); return c;
+  }
+
+  // ---------------------------------------------------------------- place the boxes on your own document
+  const KIND = [["signature", "Signature"], ["text", "Text"], ["date", "Date"], ["checkbox", "Checkbox"], ["number", "Number"]];
+  const COLORS = ["#2a6df4", "#e2862c", "#2fa36b", "#b04ad9", "#d6455d", "#18a3b8"];
+  const SIZE = { signature: [0.28, 0.05], text: [0.25, 0.022], date: [0.16, 0.022], number: [0.12, 0.022], checkbox: [0.022, 0.022] };
+
+  async function placer(m) {
+    let meta; try { meta = await api("/api/sign/mine/" + encodeURIComponent(m.id)); } catch (e) { alert(e.message); return; }
+    const roles = meta.roles.length ? meta.roles.slice() : ["Videographer", "Client"];
+    const boxes = meta.fields.map((f) => ({ name: f.name, type: f.type, role: f.role, required: f.required, page: f.areas[0].page, x: f.areas[0].x, y: f.areas[0].y, w: f.areas[0].w, h: f.areas[0].h }));
+    let role = roles.includes("Client") ? "Client" : roles[0], tool = "signature", sel = null;
+    const back = el("div", "sg-back sg-pl"), box = el("div", "sg-pl-box");
+    const head = el("div", "sg-mh"); head.append(el("b", "", "Place the boxes: " + m.title));
+    const x = el("button", "sg-x", "Close without saving"); x.type = "button"; x.onclick = () => { back.remove(); reloadLib(); }; head.append(x);
+    const help = el("p", "note", "1) Pick who signs. 2) Pick a box type. 3) Click on the page where it goes. Drag a box to move it, pull the corner dot to resize. Every signer needs a signature box.");
+    const bar = el("div", "sg-pl-bar"), roleRow = el("div", "sg-pl-row"), toolRow = el("div", "sg-pl-row"), selRow = el("div", "sg-pl-row");
+    bar.append(roleRow, toolRow, selRow);
+    const pagesBox = el("div", "sg-pl-pages"), status = el("p", "ex-status"); status.setAttribute("role", "status");
+    const save = el("button", "btn-primary", "Save and continue"); save.type = "button";
+    box.append(head, help, bar, pagesBox, status, save); back.append(box); document.body.append(back);
+    const col = (r) => COLORS[Math.max(0, roles.indexOf(r)) % COLORS.length];
+    const layers = [];
+
+    function drawBar() {
+      roleRow.textContent = ""; roleRow.append(el("span", "sg-pl-l", "Who signs:"));
+      roles.forEach((r) => { const b = el("button", "sg-pl-chip" + (r === role ? " on" : ""), r === "Videographer" ? "Videographer (you)" : r); b.type = "button"; b.style.setProperty("--c", col(r)); b.onclick = () => { role = r; drawBar(); }; roleRow.append(b); });
+      if (roles.length < 6) { const add = el("button", "sg-pl-chip add", "+ Add signer"); add.type = "button"; add.onclick = () => { const n = (prompt("Name this signer (for example Client, Talent, Owner)") || "").trim().slice(0, 40); if (n && !roles.includes(n)) { roles.push(n); role = n; drawBar(); } }; roleRow.append(add); }
+      toolRow.textContent = ""; toolRow.append(el("span", "sg-pl-l", "Box type:"));
+      KIND.forEach(([k, label]) => { const b = el("button", "sg-pl-chip" + (tool === k ? " on" : ""), label); b.type = "button"; b.onclick = () => { tool = k; drawBar(); }; toolRow.append(b); });
+      selRow.textContent = "";
+      if (sel) {
+        const lab = document.createElement("input"); lab.value = sel.name; lab.maxLength = 60; lab.setAttribute("aria-label", "What this box is for (the signer sees this)"); lab.oninput = () => { sel.name = lab.value; draw(true); };
+        const req = document.createElement("input"); req.type = "checkbox"; req.checked = sel.required; req.disabled = sel.type === "checkbox"; req.onchange = () => { sel.required = req.checked; };
+        const rs = document.createElement("select"); roles.forEach((r) => rs.append(new Option(r, r, false, r === sel.role))); rs.onchange = () => { sel.role = rs.value; draw(); };
+        const del = el("button", "btn-ghost small", "Delete this box"); del.type = "button"; del.onclick = () => { boxes.splice(boxes.indexOf(sel), 1); sel = null; draw(); };
+        const rl = el("label", "sg-check"); rl.append(req, el("span", "", " Required"));
+        selRow.append(el("span", "sg-pl-l", "Selected:"), lab, rs, rl, del);
+      } else selRow.append(el("span", "sg-pl-l sg-faint", "Click a box to rename it or change who it belongs to."));
+    }
+
+    function draw(keepBar) {
+      layers.forEach((l, i) => { l.textContent = ""; boxes.filter((b) => b.page === i + 1).forEach((b) => l.append(node(b, l))); });
+      if (!keepBar) drawBar();
+    }
+
+    function node(b, layer) {
+      const n = el("div", "sg-bx" + (b === sel ? " sel" : "")); n.style.setProperty("--c", col(b.role));
+      n.style.left = b.x * 100 + "%"; n.style.top = b.y * 100 + "%"; n.style.width = b.w * 100 + "%"; n.style.height = b.h * 100 + "%";
+      n.append(el("span", "", (b.type === "signature" ? "✍ " : "") + (b.type === "checkbox" ? "" : b.name)));
+      n.onpointerdown = (e) => {
+        if (e.target.classList.contains("sg-h2")) return;
+        e.stopPropagation(); e.preventDefault(); sel = b; n.setPointerCapture(e.pointerId);
+        const r = layer.getBoundingClientRect(), sx = e.clientX, sy = e.clientY, ox = b.x, oy = b.y;
+        n.onpointermove = (ev) => { b.x = Math.min(1 - b.w, Math.max(0, ox + (ev.clientX - sx) / r.width)); b.y = Math.min(1 - b.h, Math.max(0, oy + (ev.clientY - sy) / r.height)); n.style.left = b.x * 100 + "%"; n.style.top = b.y * 100 + "%"; };
+        n.onpointerup = () => { n.onpointermove = n.onpointerup = null; draw(); };
+      };
+      const h = el("i", "sg-h2"); h.onpointerdown = (e) => {
+        e.stopPropagation(); e.preventDefault(); sel = b; h.setPointerCapture(e.pointerId);
+        const r = layer.getBoundingClientRect(), sx = e.clientX, sy = e.clientY, ow = b.w, oh = b.h;
+        h.onpointermove = (ev) => { b.w = Math.min(1 - b.x, Math.max(0.012, ow + (ev.clientX - sx) / r.width)); b.h = Math.min(1 - b.y, Math.max(0.012, oh + (ev.clientY - sy) / r.height)); n.style.width = b.w * 100 + "%"; n.style.height = b.h * 100 + "%"; };
+        h.onpointerup = () => { h.onpointermove = h.onpointerup = null; draw(); };
+      };
+      n.append(h); return n;
+    }
+
+    meta.pages.forEach((pg, i) => {
+      const wrap = el("div", "sg-pg"); wrap.style.aspectRatio = `${pg.w} / ${pg.h}`;
+      const img = document.createElement("img"); img.alt = "Page " + (i + 1); img.loading = i < 2 ? "eager" : "lazy"; img.draggable = false;
+      withTok(`/api/sign/mine/${encodeURIComponent(m.id)}/page/${i}.png`).then((u) => { img.src = u; });
+      const layer = el("div", "sg-layer"); layers[i] = layer;
+      layer.onpointerdown = (e) => {
+        if (e.target !== layer) return;
+        const r = layer.getBoundingClientRect(); const w = SIZE[tool][0]; const h = tool === "checkbox" ? w * pg.w / pg.h : SIZE[tool][1];
+        const who = role === "Videographer" ? "My" : role;
+        const nb = { name: `${who} ${tool}`, type: tool, role, required: tool !== "checkbox", page: i + 1, w, h,
+          x: Math.min(1 - w, Math.max(0, (e.clientX - r.left) / r.width - w / 2)), y: Math.min(1 - h, Math.max(0, (e.clientY - r.top) / r.height - h / 2)) };
+        boxes.push(nb); sel = nb; draw();
+      };
+      wrap.append(img, layer); pagesBox.append(wrap, el("p", "sg-pl-n", `Page ${i + 1} of ${meta.pages.length}`));
+    });
+    draw();
+
+    save.onclick = async () => {
+      status.className = "ex-status"; status.textContent = "Saving…"; save.disabled = true;
+      const used = roles.filter((r) => boxes.some((b) => b.role === r));
+      try {
+        await api("/api/sign/mine/" + encodeURIComponent(m.id) + "/fields", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roles: used, fields: boxes.filter((b) => used.includes(b.role)) }) });
+        back.remove(); await reloadLib(); sendForm({ source: "mine:" + m.id, title: m.title, roles: used });
+      } catch (e) { status.textContent = e.message; status.classList.add("bad"); save.disabled = false; }
+    };
   }
 
   // ---------------------------------------------------------------- the send form
@@ -127,21 +224,13 @@
     const fld = (label, input) => { const f = el("label", "sg-fld"); f.append(el("span", "", label), input); return f; };
     const title = el("input"); title.value = doc.title; title.maxLength = 100; box.append(fld("Document name", title));
     const rows = [];
-    const roles = doc.roles || ["Client"];
+    const roles = doc.roles;
     box.append(el("h4", "sg-h", "Who signs?"));
     roles.forEach((role) => {
       if (SELF.includes(role)) { box.append(el("p", "sg-self", `${role}: you. You'll get your own link to sign your part.`)); rows.push({ role }); return; }
       const g = el("div", "sg-two"), n = el("input"), m = el("input"); n.placeholder = "Full name"; m.placeholder = "Email"; m.type = "email"; n.maxLength = 80;
       g.append(fld(role + " name", n), fld(role + " email", m)); box.append(g); rows.push({ role, n, m });
     });
-    if (!doc.roles) {                             // an upload: choose how many people sign
-      const add = el("button", "btn-ghost small", "Add another signer"); add.type = "button";
-      const more = () => { const g = el("div", "sg-two"), n = el("input"), m = el("input"), r = el("input"); n.placeholder = "Full name"; m.placeholder = "Email"; m.type = "email"; r.placeholder = "Role (Client, Talent…)"; r.maxLength = 40;
-        g.append(fld("Role", r), fld("Name", n), fld("Email", m)); box.insertBefore(g, add); rows.push({ r, n, m }); };
-      box.append(add); add.onclick = () => { if (rows.length < 6) more(); }; more();
-      const me = el("label", "sg-check"); const cb = document.createElement("input"); cb.type = "checkbox"; me.append(cb, el("span", "", " I need to sign it too")); box.append(me);
-      box.addEventListener("submit", () => { rows.selfSign = cb.checked; });
-    }
     const note = el("textarea"); note.rows = 3; note.maxLength = 500; note.placeholder = "Optional note in the email"; box.append(fld("Message", note));
     const proj = el("select"); proj.append(new Option("Don't link to the planner", ""), new Option("Create a new planner project for this", "new"));
     projects.forEach((p) => proj.append(new Option(`${p.title}${p.client ? " · " + p.client : ""}`, p.id)));
@@ -150,11 +239,10 @@
     const go = el("button", "btn-primary", "Send it"); go.type = "submit"; box.append(status, go);
     box.onsubmit = async (e) => {
       e.preventDefault(); go.disabled = true; status.className = "ex-status"; status.textContent = "Sending…";
-      const signers = rows.map((r) => r.n ? { role: r.r ? r.r.value : r.role, name: r.n.value, email: r.m.value } : { role: r.role }).filter((s) => s.role);
-      if (rows.selfSign) signers.push({ role: "Me" });
+      const signers = rows.map((r) => r.n ? { role: r.role, name: r.n.value, email: r.m.value } : { role: r.role });
       try {
         await post("/api/sign/send", { source: doc.source, title: title.value, message: note.value, signers, task: proj.value || null });
-        back.remove(); tab = "sent"; show({ ready: true, subscribed: true, retention_days: lib.retention_days });
+        back.remove(); tab = "sent"; reload();
       } catch (err) { status.textContent = err.message; status.classList.add("bad"); go.disabled = false; }
     };
     back.append(box); back.onclick = (e) => { if (e.target === back) back.remove(); }; document.body.append(back);
@@ -185,13 +273,11 @@
     const keep = el("p", "sg-days" + (d.days_left <= 5 ? " warn" : ""), d.status === "signed" ? `Kept for ${d.days_left} more day${d.days_left === 1 ? "" : "s"}, then deleted automatically.` : `Deleted automatically in ${d.days_left} day${d.days_left === 1 ? "" : "s"} if not finished.`);
     c.append(keep);
     const act = el("div", "sg-row"), btn = (t, f, cls) => { const b = el("button", cls || "btn-ghost small", t); b.type = "button"; b.onclick = f; act.append(b); return b; };
-    const reload = () => show({ ready: true, subscribed: true, retention_days: docs.retention_days });
     if (d.has_file) {
       btn("View", () => viewer(`/api/sign/docs/${encodeURIComponent(d.id)}/file?view=1`, d.title));
-      const a = el("a", "btn-primary small", "Download signed PDF"), t = el("a", "btn-ghost small", "Audit trail");
+      const a = el("a", "btn-primary small", "Download signed PDF");
       withTok(`/api/sign/docs/${encodeURIComponent(d.id)}/file`).then((u) => { a.href = u; });
-      withTok(`/api/sign/docs/${encodeURIComponent(d.id)}/file?kind=audit`).then((u) => { t.href = u; });
-      act.append(a, t);
+      act.append(a);
     }
     if (d.status === "pending") btn("Send a reminder", async function () { try { const r = await post(`/api/sign/docs/${encodeURIComponent(d.id)}/remind`); this.textContent = r.sent ? "Reminder sent" : "Nobody to remind"; } catch (e) { alert(e.message); } });
     if (d.task_id) { const p = el("a", "btn-ghost small", "Open project"); p.href = "#planner:" + d.task_id; act.append(p); }

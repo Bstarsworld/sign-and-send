@@ -1,15 +1,17 @@
 """Run from the folder that contains sign_and_send:  python -m sign_and_send.tests.test_sign_send"""
+import base64
+import io
 import json
 import os
 import sys
 import tempfile
 import time
 
-import httpx
-
 os.environ["C101_DATA_DIR"] = tempfile.mkdtemp()
-from sign_and_send import library, pdfgen, service, store  # noqa: E402
-from sign_and_send.docuseal import DocuSeal  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+from pypdf import PdfReader  # noqa: E402
+
+from sign_and_send import library, pdfgen, service, signing, store  # noqa: E402
 
 fails = []
 
@@ -20,130 +22,148 @@ def ok(name, cond):
         fails.append(name)
 
 
-def count_docs():
-    with store.db() as con:
-        return con.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+def raises(fn, exc):
+    try:
+        fn()
+    except exc as e:
+        return str(e)
+    return None
 
 
 # ---- the library and the PDF layout
-ok("19 documents, unique ids", len({d["id"] for d in library.DOCS}) == len(library.DOCS) >= 19)
+ok("35 documents, unique ids, 5 categories", len({d["id"] for d in library.DOCS}) == len(library.DOCS) >= 35 and len(library.CATEGORIES) == 5)
 for d in library.DOCS:
     pdf, fields = pdfgen.render(d)
     roles = {f["role"] for f in fields}
     boxes = [(a["page"], a["x"], a["y"], a["x"] + a["w"], a["y"] + a["h"]) for f in fields for a in f["areas"]]
     inside = all(0 <= b[1] < b[3] <= 1 and 0 <= b[2] < b[4] <= 1 for b in boxes)
     overlap = any(a[0] == b[0] and a[1] < b[3] and b[1] < a[3] and a[2] < b[4] and b[2] < a[4] for i, a in enumerate(boxes) for b in boxes[i + 1:])
-    ok(d["id"] + ": PDF, every role has boxes, on the page, no overlaps",
-       pdf.startswith(b"%PDF-") and set(d["roles"]) <= roles <= set(d["roles"]) and inside and not overlap
-       and any(f["type"] == "signature" for f in fields))
-sp, sf = pdfgen.signature_page("My doc", ["Client", "Me"])
-ok("signature page for an upload", sp.startswith(b"%PDF-") and {f["role"] for f in sf} == {"Client", "Me"})
+    ok(d["id"] + ": PDF, every role has boxes, on the page, no overlaps, someone signs",
+       pdf.startswith(b"%PDF-") and roles == set(d["roles"]) and inside and not overlap and any(f["type"] == "signature" for f in fields))
 
-# ---- a fake DocuSeal
-state = {"submissions": {}, "next": 1, "deleted": [], "emails": [], "notes": [], "bell": []}
+# ---- a fake host (what Content 101 supplies)
+sent, bell, planner = [], [], []
+service.host.site_url = "https://example.test"
+service.host.send_email = lambda to, subject, text: sent.append((to, subject, text))
+service.host.notify = lambda pid, title, body, link="", email=False: bell.append(title)
+service.host.awaiting = lambda pid, task, title, client: 7
+service.host.signed = lambda pid, task, title: planner.append(("signed", title))
+service.host.note = lambda pid, task, text: planner.append(("note", text))
+service.host.sender_name = lambda pid: "Bstar"
 
-
-def handler(req: httpx.Request) -> httpx.Response:
-    p = req.url.path
-    if p.startswith("/files/"):
-        return httpx.Response(200, content=b"%PDF-1.4 signed")
-    if req.headers.get("x-auth-token") != "k":
-        return httpx.Response(401)
-    if req.method == "POST" and p == "/api/templates/pdf":
-        b = json.loads(req.content)
-        return httpx.Response(200, json={"id": 7, "documents": b["documents"]})
-    if req.method == "POST" and p == "/api/submissions":
-        b = json.loads(req.content)
-        assert b["send_email"] is False
-        sid = state["next"]
-        state["next"] += 1
-        subs = [{"id": 100 + i, "submission_id": sid, "role": s["role"], "email": s["email"], "slug": "slug%d" % i,
-                 "embed_src": "https://sign.test/s/slug%d" % i} for i, s in enumerate(b["submitters"])]
-        state["submissions"][sid] = {"id": sid, "status": "pending", "submitters": [{"email": s["email"], "status": "awaiting"} for s in subs]}
-        return httpx.Response(200, json=subs)
-    if req.method == "GET" and p.startswith("/api/submissions/"):
-        return httpx.Response(200, json=state["submissions"][int(p.rsplit("/", 1)[1])])
-    if req.method == "DELETE":
-        state["deleted"].append(p)
-        return httpx.Response(200, json={})
-    return httpx.Response(404)
+me = {"pid": "p1", "name": "Bstar", "email": "bstar@x.com"}
+other = {"pid": "p2", "name": "Other", "email": "o@x.com"}
 
 
-service.ds = DocuSeal("https://sign.test", "k", httpx.Client(transport=httpx.MockTransport(handler)))
-service.host.send_email = lambda to, subj, text: state["emails"].append((to, subj, text))
-service.host.notify = lambda pid, title, body="", link="", email=False: state["bell"].append(title)
-service.host.awaiting = lambda pid, task, title, client: 42
-service.host.signed = lambda pid, task, title: state["notes"].append(("signed", task))
-service.host.note = lambda pid, task, text: state["notes"].append(("note", task))
+def pen():
+    im = Image.new("RGBA", (400, 120), (0, 0, 0, 0))
+    ImageDraw.Draw(im).line([(10, 90), (80, 20), (150, 100), (250, 30), (380, 80)], fill=(10, 20, 80, 255), width=5)
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    return "data:image/png;base64," + base64.b64encode(b.getvalue()).decode()
 
-me = {"pid": "p1", "name": "Alex", "email": "alex@example.com"}
-sam = {"role": "Subject", "name": "Sam", "email": "sam@example.com"}
-try:
-    service.send(me, {"source": "lib:model-release", "signers": [dict(sam, email="bad"), {"role": "Videographer"}]})
-    ok("bad email refused", False)
-except service.SendError:
-    ok("bad email refused", True)
-try:
-    service.send(me, {"source": "lib:model-release", "signers": [sam]})
-    ok("missing role refused", False)
-except service.SendError:
-    ok("missing role refused", True)
-r = service.send(me, {"source": "lib:model-release", "message": "Thanks!", "task": "new", "signers": [{"role": "Videographer"}, sam]})
-ok("stored as pending, 30 days, tied to the planner project", r["status"] == "pending" and r["days_left"] == 30 and r["task_id"] == 42)
-ok("client emailed through the host's email, with the link",
-   [e[0] for e in state["emails"]] == ["sam@example.com"] and "https://sign.test/s/slug1" in state["emails"][0][2])
-ok("sender's own email address is not put in the client's mail", "alex@example.com" not in state["emails"][0][2])
-ok("sender gets their own link", any(s["self"] and s["url"] for s in r["signers"]))
-ok("nothing changes while unsigned", service.sync() == 0)
 
-for s in state["submissions"][1]["submitters"]:
-    s["status"] = "completed"
-state["submissions"][1].update(status="completed", documents=[{"name": "d", "url": "https://sign.test/files/signed.pdf"}],
-                               audit_log_url="https://sign.test/files/audit.pdf")
-ok("sync saves the signed copy", service.sync() == 1)
+def fill(view, role, text="Pat Example"):
+    vals = {}
+    for f in view["fields"]:
+        if f["role"] == role:
+            vals[str(f["i"])] = pen() if f["type"] == "signature" else True if f["type"] == "checkbox" else "Nov 30, 2026" if f["type"] == "date" else text
+    return vals
+
+
+# ---- sending
+ok("needs a person besides you", raises(lambda: service.send(me, {"source": "lib:model-release", "signers": [{"role": "Videographer"}]}), service.SendError))
+ok("needs a valid email", raises(lambda: service.send(me, {"source": "lib:model-release", "signers": [{"role": "Videographer"}, {"role": "Subject", "name": "Pat", "email": "nope"}]}), service.SendError))
+doc = service.send(me, {"source": "lib:model-release", "message": "Hi", "task": "new",
+                        "signers": [{"role": "Videographer"}, {"role": "Subject", "name": "Pat Client", "email": "pat@client.com"}]})
+ok("sent: pending, 30 days, planner linked", doc["status"] == "pending" and doc["days_left"] == 30 and doc["task_id"] == 7)
+ok("owner never gets the fields or values in the list", "fields" not in doc and "vals" not in doc)
+urls = {s["role"]: s["url"] for s in doc["signers"]}
+ok("each signer has their own private link", len(set(urls.values())) == 2 and all(u.startswith("https://example.test/sign/") and len(u) > 50 for u in urls.values()))
+ok("the client's email carries only their own link; the sender's isn't emailed",
+   len(sent) == 1 and sent[0][0] == "pat@client.com" and urls["Subject"] in sent[0][2] and urls["Videographer"] not in sent[0][2])
+tok = {r: u.rsplit("/", 1)[1] for r, u in urls.items()}
+
+# ---- the signer's page
+v = service.public_view(tok["Subject"])
+ok("signer sees the title, role, pages and fields", v["state"] == "open" and v["role"] == "Subject" and v["title"] == "Model / Talent Release" and v["pages"] and v["fields"])
+ok("a page image is served", service.public_page(tok["Subject"], 0).startswith(b"\x89PNG"))
+ok("a made-up link opens nothing", raises(lambda: service.public_view("x" * 32), service.SignError))
+ok("no signed copy yet", raises(lambda: service.public_signed(tok["Subject"]), service.SignError))
+
+# ---- checks on signing
+vals = fill(v, "Subject")
+ok("must agree to sign electronically", raises(lambda: service.submit(tok["Subject"], "Pat Client", vals, False, "1.1.1.1", "UA"), service.SignError))
+ok("must type a name", raises(lambda: service.submit(tok["Subject"], "", vals, True, "1.1.1.1", "UA"), service.SignError))
+no_sig = {k: ("" if str(x).startswith("data:") else x) for k, x in vals.items()}
+ok("must sign", raises(lambda: service.submit(tok["Subject"], "Pat Client", no_sig, True, "1.1.1.1", "UA"), service.SignError))
+junk = {k: ("data:image/png;base64,AAAA" if str(x).startswith("data:") else x) for k, x in vals.items()}
+ok("a fake signature image is refused", raises(lambda: service.submit(tok["Subject"], "Pat Client", junk, True, "1.1.1.1", "UA"), service.SignError))
+ok("a signer can't fill another role's boxes", service.submit(tok["Subject"], "Pat Client", {**vals, **{str(f["i"]): "HACK" for f in v["fields"] if f["role"] == "Videographer"}}, True, "9.9.9.9", "UA Pat")["complete"] is False)
+with store.db() as con:
+    saved = con.execute("SELECT vals FROM docs").fetchone()[0]
+ok("the other party's text never got in", "HACK" not in saved)
+ok("can't sign twice", raises(lambda: service.submit(tok["Subject"], "Pat Client", vals, True, "1.1.1.1", "UA"), service.SignError))
+ok("waiting state after signing", service.public_view(tok["Subject"])["state"] == "waiting")
+
+# ---- the sender signs their own part last -> finished
+v2 = service.public_view(tok["Videographer"])
+r = service.submit(tok["Videographer"], "Bstar", fill(v2, "Videographer", "Bstar Media"), True, "2.2.2.2", "UA Me")
+ok("last signature finishes it, planner moves on, bell rings", r["complete"] and ("signed", "Model / Talent Release") in planner and any("Signed:" in b for b in bell))
 with store.db() as con:
     row = con.execute("SELECT * FROM docs").fetchone()
-ok("signed, file on disk, audit trail saved",
-   row["status"] == "signed" and open(row["signed_path"], "rb").read().startswith(b"%PDF") and bool(row["audit_path"]))
-ok("planner told, student told", ("signed", 42) in state["notes"] and any(t.startswith("Signed") for t in state["bell"]))
-ok("DocuSeal's copy deleted once ours is saved", any("/submissions/" in d for d in state["deleted"]) and any("/templates/" in d for d in state["deleted"]))
-ok("30 days start at signing", 29 <= store.row_json(row)["days_left"] <= 30)
+d = store.row_json(row)
+ok("signed: kept 30 days, has a file, original removed", d["status"] == "signed" and d["has_file"] and d["days_left"] == 30 and not (store.doc_dir("p1", row["id"]) / "source.pdf").exists())
+final = open(row["signed_path"], "rb").read()
+text = "".join(p.extract_text() or "" for p in PdfReader(io.BytesIO(final)).pages)
+ok("the entries are burned into the PDF", "Pat Example" in text and "Bstar Media" in text and "Nov 30, 2026" in text)
+ok("a certificate page lists both signers, addresses and fingerprints", "Certificate of completion" in text and "Pat Client" in text and "9.9.9.9" in text and "2.2.2.2" in text and "SHA-256" in text)
+ok("everyone can download their copy by their link", service.public_signed(tok["Subject"])[1].read_bytes() == final and service.public_view(tok["Subject"])["state"] == "complete")
+ok("signing a finished document is refused", raises(lambda: service.submit(tok["Videographer"], "Bstar", fill(v2, "Videographer"), True, "2.2.2.2", "UA"), service.SignError))
 
-# ---- 30 days, then gone
+# ---- decline
+doc2 = service.send(me, {"source": "lib:nda", "signers": [{"role": "Videographer"}, {"role": "Client", "name": "Cy", "email": "cy@client.com"}]})
+t2 = doc2["signers"][1]["url"].rsplit("/", 1)[1]
+service.decline(t2, "Not for me")
+ok("decline stops the document and tells the owner", service.public_view(t2)["state"] == "declined" and any("Declined" in b for b in bell))
+
+# ---- someone else's document
+ok("another account can't delete it", service.delete_doc(other["pid"], row["id"]) is False)
+
+# ---- 30 days, then gone (files and links too)
 with store.db() as con:
-    con.execute("UPDATE docs SET expires=?", (int(time.time()) + 3 * 86400,))
-service.sweep()
-ok("warned a few days before", any("deleted soon" in t for t in state["bell"]))
+    con.execute("UPDATE docs SET expires=?", (int(time.time()) - 5,))
+ok("sweep deletes both after 30 days", service.sweep() == 2)
+ok("files and links are gone", not os.path.exists(row["signed_path"]) and raises(lambda: service.public_view(tok["Subject"]), service.SignError))
+
+# ---- the person's own upload: a PDF with the boxes placed on it
+raw = pdfgen.render(library.by_id("nda"))[0]
+ok("an uploaded PDF is checked", signing.check_pdf(raw) == 1 and raises(lambda: signing.check_pdf(b"hello"), signing.PdfError) and raises(lambda: signing.check_pdf(b"%PDF-1.4 junk"), signing.PdfError))
+fields = [{"name": "Client signature", "type": "signature", "role": "Client", "required": True, "areas": [{"x": .1, "y": .8, "w": .3, "h": .05, "page": 1}]},
+          {"name": "My signature", "type": "signature", "role": "Videographer", "required": True, "areas": [{"x": .5, "y": .8, "w": .3, "h": .05, "page": 1}]},
+          {"name": "Client email", "type": "text", "role": "Client", "required": True, "areas": [{"x": .1, "y": .7, "w": .3, "h": .02, "page": 1}]}]
 with store.db() as con:
-    con.execute("UPDATE docs SET expires=?", (int(time.time()) - 1,))
-gone = service.sweep()
-ok("sweep deletes the row and the files", gone == 1 and count_docs() == 0 and not os.path.exists(row["signed_path"]))
-
-# ---- uploads
-store.mine_path("p1", "u1").write_bytes(b"%PDF-1.4 x")
+    con.execute("INSERT INTO mine(id,pid,title,bytes,created,pages,fields,roles) VALUES('m1','p1','My contract',?,?,1,?,?)", (len(raw), int(time.time()), json.dumps(fields), json.dumps(["Videographer", "Client"])))
+store.mine_path("p1", "m1").write_bytes(raw)
+ok("can't send someone else's upload", raises(lambda: service.send(other, {"source": "mine:m1", "signers": [{"role": "Videographer"}, {"role": "Client", "name": "C", "email": "c@x.com"}]}), service.SendError))
+d3 = service.send(me, {"source": "mine:m1", "signers": [{"role": "Videographer"}, {"role": "Client", "name": "Dee", "email": "dee@client.com"}]})
+t3 = {s["role"]: s["url"].rsplit("/", 1)[1] for s in d3["signers"]}
+service.submit(t3["Client"], "Dee", {"0": pen(), "2": "dee@client.com"}, True, "3.3.3.3", "UA")
+service.submit(t3["Videographer"], "Bstar", {"1": pen()}, True, "4.4.4.4", "UA")
 with store.db() as con:
-    con.execute("INSERT INTO mine VALUES('u1','p1','Mine',10,1)")
-cy = {"role": "Client", "name": "Cy", "email": "cy@example.com"}
-r2 = service.send(me, {"source": "mine:u1", "signers": [cy]})
-ok("an uploaded PDF sends with a signature page", r2["status"] == "pending")
-try:
-    service.send({"pid": "other", "name": "", "email": "o@example.com"}, {"source": "mine:u1", "signers": [cy]})
-    ok("can't use someone else's upload", False)
-except service.SendError:
-    ok("can't use someone else's upload", True)
-ok("only the owner can delete", service.delete_doc("other", r2["id"]) is False and service.delete_doc("p1", r2["id"]) is True)
+    p3 = con.execute("SELECT signed_path FROM docs WHERE id=?", (d3["id"],)).fetchone()[0]
+ok("an upload is signed and filled the same way", "dee@client.com" in "".join(p.extract_text() or "" for p in PdfReader(p3).pages))
 
-# ---- the PDF viewing fix: previews and signed copies must be frameable by our own site, with no blocking policy
-sys.path.insert(0, os.getcwd())
-try:
-    import auth_gate
-    from fastapi.responses import Response
-    resp = Response(b"%PDF", media_type="application/pdf")
-    auth_gate.add_security_headers(resp, "/api/sign/preview/model-release")
-    ok("PDF preview: same-origin framing, minimal policy",
-       resp.headers["content-security-policy"] == "frame-ancestors 'self'; base-uri 'none'" and resp.headers["x-frame-options"] == "SAMEORIGIN")
-except ImportError:
-    print("skip  header check (run from the Content 101 folder)")
+# ---- delete my account wipes it all
+n_before = service.send(me, {"source": "lib:nda", "signers": [{"role": "Videographer"}, {"role": "Client", "name": "Cy", "email": "cy@client.com"}]})
+keep = service.send(other, {"source": "lib:nda", "signers": [{"role": "Videographer"}, {"role": "Client", "name": "Cy", "email": "cy@client.com"}]})
+ok("delete-my-account removes that person's documents, uploads and files", service.wipe_account("p1") >= 1
+   and not (store.root() / "mine" / "p1").exists() and not (store.root() / "files" / "p1").exists())
+with store.db() as con:
+    left = [r["pid"] for r in con.execute("SELECT pid FROM docs")]
+    mine_left = con.execute("SELECT COUNT(*) FROM mine WHERE pid='p1'").fetchone()[0]
+    links = con.execute("SELECT COUNT(*) FROM links WHERE doc_id=?", (n_before["id"],)).fetchone()[0]
+ok("and their links, and nobody else's", left == ["p2"] and mine_left == 0 and links == 0)
 
-print("\nFAILED: %s" % fails if fails else "\nall passed")
+print("\nALL PASSED" if not fails else "\nFAILED: %d" % len(fails))
 sys.exit(1 if fails else 0)

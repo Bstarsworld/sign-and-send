@@ -3,19 +3,17 @@
 **Sign and Send** is free software under the GNU Affero General Public License, version 3 (see `LICENSE`).
 Copyright (C) 2026 Content 101.
 
-## DocuSeal
+## Libraries it uses (not bundled; installed with pip)
 
-Sign and Send uses [DocuSeal](https://github.com/docusealco/docuseal), which is © DocuSeal LLC and distributed under the
-AGPL-3.0 with an additional term under section 7(b): *a covered work must retain the original DocuSeal attribution in
-interactive user interfaces.* Sign and Send runs an unmodified DocuSeal server of your own and leaves its attribution on
-the pages DocuSeal serves. If you change DocuSeal's own code, the AGPL requires you to offer your changed source to
-everyone who uses it over the network, and to keep that attribution.
+- [pypdfium2](https://github.com/pypdfium2-team/pypdfium2): draws PDF pages as images (BSD-3-Clause / Apache-2.0)
+- [pypdf](https://github.com/py-pdf/pypdf): merges the signed entries into the pages (BSD-3-Clause)
+- [ReportLab](https://www.reportlab.com/opensource/): lays out the templates and draws the entries (BSD-style)
+- [Pillow](https://python-pillow.org/): checks signature images (HPND)
+- [FastAPI](https://fastapi.tiangolo.com/) and Pydantic (MIT)
 
-DocuSeal's website describes some features (company logo and white-label, embedding the signing form or the template
-builder, some API calls) as part of its paid Pro plan on self-hosted servers. Sign and Send does not use or work around
-those features. If you need them, buy a license from DocuSeal. Check DocuSeal's current terms before you deploy.
+Sign and Send once talked to a self-hosted DocuSeal server for signing. It no longer does, and contains no DocuSeal code.
 
 ## Templates
 
-The documents in `library.py` were written for this project. They are not copied from anyone else's forms.
-They are not legal advice.
+The documents in `library.py` and `library_creators.py` were written for this project. They are not copied from anyone else's
+forms. They are not legal advice.

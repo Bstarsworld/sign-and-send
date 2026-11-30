@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import secrets
 import time
 
@@ -13,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from . import library, pdfgen, service, store
+from . import library, pdfgen, service, signing, store
 from .service import SendError, host
 
 router = APIRouter(prefix="/api/sign")
@@ -30,14 +31,14 @@ def _who(request: Request) -> dict:
 @router.get("/status")
 def status(request: Request) -> dict:
     me = host.user(request)
-    return {"ready": service.ds.ready, "subscribed": host.subscribed(request), "retention_days": store.RETENTION_DAYS}
+    return {"ready": True, "subscribed": host.subscribed(request), "retention_days": store.RETENTION_DAYS}
 
 
 @router.get("/library")
 def lib(request: Request) -> dict:
     me = _who(request)
     with store.db() as con:
-        mine = [dict(r) for r in con.execute("SELECT id,title,bytes,created FROM mine WHERE pid=? ORDER BY created DESC", (me["pid"],))]
+        mine = [dict(r) for r in con.execute("SELECT id,title,bytes,created,pages,roles,(fields IS NOT NULL AND fields<>'[]') AS placed FROM mine WHERE pid=? ORDER BY created DESC", (me["pid"],))]
     return {"categories": [{"id": i, "name": n} for i, n in library.CATEGORIES], "docs": library.catalog(), "mine": mine,
             "retention_days": store.RETENTION_DAYS}
 
@@ -65,17 +66,91 @@ def upload(body: UploadIn, request: Request) -> dict:
         raw = base64.b64decode(body.data.split(",")[-1], validate=False)
     except (binascii.Error, ValueError):
         raise HTTPException(400, "That file couldn't be read.")
-    if not raw.startswith(b"%PDF-"):
-        raise HTTPException(400, "Upload a PDF. (Save a Word document as PDF first.)")
     if len(raw) > service.MAX_UPLOAD:
         raise HTTPException(400, "That PDF is too big. The limit is 8 MB.")
+    try:
+        pages = signing.check_pdf(raw)
+    except signing.PdfError as exc:
+        raise HTTPException(400, str(exc))
     mid = secrets.token_urlsafe(9)
     with store.db() as con:
         if con.execute("SELECT COUNT(*) FROM mine WHERE pid=?", (me["pid"],)).fetchone()[0] >= MINE_MAX:
             raise HTTPException(400, f"You can keep {MINE_MAX} of your own documents. Delete one first.")
-        con.execute("INSERT INTO mine(id,pid,title,bytes,created) VALUES(?,?,?,?,?)", (mid, me["pid"], body.title.strip()[:100], len(raw), int(time.time())))
+        con.execute("INSERT INTO mine(id,pid,title,bytes,created,pages,fields,roles) VALUES(?,?,?,?,?,?,?,?)",
+                    (mid, me["pid"], body.title.strip()[:100], len(raw), int(time.time()), pages, "[]", "[]"))
     store.mine_path(me["pid"], mid).write_bytes(raw)
     return {"ok": True, "id": mid}
+
+
+def _mine(me: dict, mid: str):
+    with store.db() as con:
+        r = con.execute("SELECT * FROM mine WHERE id=? AND pid=?", (mid, me["pid"])).fetchone()
+    if not r:
+        raise HTTPException(404, "That document is gone.")
+    return r
+
+
+@router.get("/mine/{mid}")
+def mine_get(mid: str, request: Request) -> dict:
+    """An uploaded document with its page sizes and the signing boxes placed so far."""
+    r = _mine(_who(request), mid)
+    sizes = signing.page_sizes(store.mine_path(r["pid"], mid).read_bytes())
+    return {"id": mid, "title": r["title"], "pages": [{"w": w, "h": h} for w, h in sizes],
+            "roles": json.loads(r["roles"] or "[]"), "fields": json.loads(r["fields"] or "[]")}
+
+
+@router.get("/mine/{mid}/page/{n}.png")
+def mine_page(mid: str, n: int, request: Request) -> Response:
+    r = _mine(_who(request), mid)
+    try:
+        png = signing.render_page(store.mine_path(r["pid"], mid).read_bytes(), n)
+    except signing.PdfError as exc:
+        raise HTTPException(404, str(exc))
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=600"})
+
+
+KINDS = {"text", "signature", "date", "checkbox", "number"}
+
+
+class BoxIn(BaseModel):
+    name: str = Field(max_length=60)
+    type: str = Field(max_length=12)
+    role: str = Field(max_length=40)
+    required: bool = True
+    page: int = Field(ge=1, le=signing.MAX_PAGES)
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(gt=0.004, le=1)
+    h: float = Field(gt=0.004, le=1)
+
+
+class BoxesIn(BaseModel):
+    roles: list[str] = Field(min_length=1, max_length=service.MAX_SIGNERS)
+    fields: list[BoxIn] = Field(max_length=250)
+
+
+@router.put("/mine/{mid}/fields")
+def mine_fields(mid: str, body: BoxesIn, request: Request) -> dict:
+    """Save where each person signs and fills in. Positions are fractions of the page, measured from the top left."""
+    me = _who(request)
+    r = _mine(me, mid)
+    roles = [service._clean(x, 40) for x in body.roles]
+    if len(set(roles)) != len(roles) or not all(roles):
+        raise HTTPException(400, "Each signer needs their own name, like Videographer or Client.")
+    if all(x in service.SELF_ROLES for x in roles):
+        raise HTTPException(400, "Add at least one person besides yourself to sign.")
+    out, pages = [], int(r["pages"] or 1)
+    for b in body.fields:
+        if b.type not in KINDS or b.role not in roles or b.page > pages or b.x + b.w > 1.001 or b.y + b.h > 1.001:
+            raise HTTPException(400, "One of the boxes is off the page or has no signer. Check them and save again.")
+        out.append({"name": service._clean(b.name, 60) or b.type.title(), "type": b.type, "role": b.role, "required": b.required and b.type != "checkbox",
+                    "areas": [{"x": round(b.x, 5), "y": round(b.y, 5), "w": round(b.w, 5), "h": round(b.h, 5), "page": b.page}]})
+    for role in roles:
+        if not any(f["role"] == role and f["type"] == "signature" for f in out):
+            raise HTTPException(400, f"Add a signature box for the {role}.")
+    with store.db() as con:
+        con.execute("UPDATE mine SET fields=?, roles=? WHERE id=? AND pid=?", (json.dumps(out), json.dumps(roles), mid, me["pid"]))
+    return {"ok": True, "roles": roles, "count": len(out)}
 
 
 @router.delete("/mine/{mid}")
@@ -115,9 +190,6 @@ def send(body: SendIn, request: Request) -> dict:
 @router.get("/docs")
 def docs(request: Request, refresh: int = 0) -> dict:
     me = _who(request)
-    if refresh:
-        host.limit(me["pid"], "sign-refresh", 30, 600)
-        service.sync()
     now = int(time.time())
     with store.db() as con:
         rows = con.execute("SELECT * FROM docs WHERE pid=? ORDER BY created DESC LIMIT 300", (me["pid"],)).fetchall()
@@ -143,15 +215,15 @@ def remind(doc_id: str, request: Request) -> dict:
 
 
 @router.get("/docs/{doc_id}/file")
-def file(doc_id: str, request: Request, kind: str = "signed", view: int = 0) -> FileResponse:
+def file(doc_id: str, request: Request, view: int = 0) -> FileResponse:
     me = _who(request)
     r = _mine_doc(me, doc_id)
-    path = r["audit_path"] if kind == "audit" else r["signed_path"]
+    path = r["signed_path"]
     from pathlib import Path
     if not path or not Path(path).is_file():
         raise HTTPException(404, "That file isn't ready or has been deleted.")
     safe = "".join(c for c in r["title"] if c.isalnum() or c in " -_")[:60].strip() or "document"
-    return FileResponse(path, media_type="application/pdf", filename=f"{safe}{' audit trail' if kind == 'audit' else ' (signed)'}.pdf",
+    return FileResponse(path, media_type="application/pdf", filename=f"{safe} (signed).pdf",
                         content_disposition_type="inline" if view else "attachment")
 
 
